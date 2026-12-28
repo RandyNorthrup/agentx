@@ -96,7 +96,7 @@ pwsh -NoProfile -File scripts/quality.ps1 -Task build
 
 # Start the Hub (or register OS autostart):
 ./bin/agentx hub serve --bind 10.0.0.10:8443
-# Register autostart (Windows Scheduled Task, macOS launchd, or Linux systemd):
+# Register autostart (Windows per-user Run key, macOS launchd, or Linux systemd):
 ./bin/agentx hub install-service --bind 10.0.0.10:8443
 ```
 

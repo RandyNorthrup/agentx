@@ -16,8 +16,8 @@ func TestRenderAutostartManifests(t *testing.T) {
 		t.Fatalf("launchd plist malformed: %s", plist)
 	}
 
-	taskXML := RenderWindowsTaskXML(`C:\Program Files\AgentX\agentx.exe`, "10.0.0.10:8443", `C:\Users\Dev\AppData\Roaming\agentx\hub`)
-	if !strings.Contains(taskXML, "<LogonTrigger>") || !strings.Contains(taskXML, "<RestartOnFailure>") {
-		t.Fatalf("windows task xml malformed: %s", taskXML)
+	runCmd := RenderWindowsAutostartCommand(`C:\Users\Dev\agentx.exe`, "10.0.0.10:8443", `C:\Users\Dev\hub`)
+	if !strings.Contains(runCmd, "Start-Process") || !strings.Contains(runCmd, "-WindowStyle Hidden") {
+		t.Fatalf("windows autostart command malformed: %s", runCmd)
 	}
 }

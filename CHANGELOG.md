@@ -31,7 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Zero-runtime-dependency TypeScript + CSS + HTML5 interface (~12 KiB gzipped) embedded directly in the Hub binary with strict offline `default-src 'self'` CSP.
   - Dark, Light, High-Contrast, and System themes, custom SVG brand mark, responsive layout (`390px`–`1440px+`), keyboard tab navigation, zero `innerHTML` XSS, and zero `axe-core` WCAG 2.1 AA violations.
 - **OS Autostart & Cross-OS SSH Fleet Deployer (`internal/service`, `internal/deploy`):**
-  - Autostart service registration for Windows (Task Scheduler XML), macOS (`launchd` LaunchAgent), and Linux (`systemd` user unit).
+  - Autostart service registration for Windows (non-elevated `HKCU\...\Run` logon autostart), macOS (`launchd` LaunchAgent), and Linux (`systemd` user unit).
   - Single-command `agentx deploy` supporting POSIX and Windows PowerShell SSH hosts with static cross-compilation, remote SHA-256 verification, automatic rollback (`--rollback`), clean uninstall (`--uninstall`), and live remote healthchecks driven by a strictly gitignored local inventory.
 - **Quality, Security & CI Gates:**
   - Strict formatting, linting, typing, dead-code, cycle, copy-paste, SAST (`semgrep`), dependency (`govulncheck`, `osv-scanner`, `npm audit`), secret scanning (`gitleaks`), hardened SHA-pinned GitHub Actions (`actionlint`, `zizmor`), and repeatable red drills (`scripts/red-drills.ps1`).

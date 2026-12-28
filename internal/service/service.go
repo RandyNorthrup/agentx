@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	WindowsRunRegKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 	WindowsTaskName  = "AgentXHub"
 	MacOSLaunchLabel = "com.agentx.hub"
 	LinuxUnitName    = "agentx-hub.service"
@@ -70,41 +71,6 @@ func RenderLaunchdPlist(binPath, bindAddr, dataDir, logPath string) string {
 `, xmlEscape(MacOSLaunchLabel), xmlEscape(binPath), xmlEscape(bindAddr), xmlEscape(dataDir), xmlEscape(logPath), xmlEscape(logPath))
 }
 
-// RenderWindowsTaskXML generates a Windows Task Scheduler definition with logon autostart and auto-restart.
-func RenderWindowsTaskXML(binPath, bindAddr, dataDir string) string {
-	args := fmt.Sprintf(`hub serve --bind "%s" --data-dir "%s"`, bindAddr, dataDir)
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>AgentX Local LAN Multi-Agent Hub (No Public Internet)</Description>
-  </RegistrationInfo>
-  <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-    </LogonTrigger>
-  </Triggers>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>999</Count>
-    </RestartOnFailure>
-    <Enabled>true</Enabled>
-    <Hidden>true</Hidden>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>%s</Command>
-      <Arguments>%s</Arguments>
-    </Exec>
-  </Actions>
-</Task>
-`, xmlEscape(binPath), xmlEscape(args))
-}
-
 // InstallHubAutostart registers and starts the Hub autostart service for the current OS.
 func InstallHubAutostart(binPath, bindAddr, dataDir string) (string, error) {
 	if strings.TrimSpace(binPath) == "" || strings.TrimSpace(bindAddr) == "" || strings.TrimSpace(dataDir) == "" {
@@ -133,10 +99,11 @@ func InstallHubAutostart(binPath, bindAddr, dataDir string) (string, error) {
 func UninstallHubAutostart() error {
 	switch runtime.GOOS {
 	case "windows":
-		_ = exec.Command("schtasks.exe", "/End", "/TN", WindowsTaskName).Run()
-		out, err := exec.Command("schtasks.exe", "/Delete", "/TN", WindowsTaskName, "/F").CombinedOutput()
-		if err != nil && !strings.Contains(strings.ToLower(string(out)), "cannot find") {
-			return fmt.Errorf("delete scheduled task: %w (%s)", err, strings.TrimSpace(string(out)))
+		_ = exec.Command("powershell.exe", "-NoProfile", "-Command",
+			`Get-CimInstance Win32_Process -Filter "Name='agentx.exe'" | Where-Object { $_.CommandLine -like '*hub serve*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`).Run()
+		out, err := exec.Command("reg.exe", "delete", WindowsRunRegKey, "/v", WindowsTaskName, "/f").CombinedOutput()
+		if err != nil && !strings.Contains(strings.ToLower(string(out)), "unable to find") {
+			return fmt.Errorf("remove windows autostart registry key: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
 		return nil
 	case "darwin":
@@ -165,33 +132,31 @@ func UninstallHubAutostart() error {
 	}
 }
 
+// RenderWindowsAutostartCommand builds the non-elevated HKCU Run logon launcher command.
+func RenderWindowsAutostartCommand(binPath, bindAddr, dataDir string) string {
+	return fmt.Sprintf(`powershell.exe -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '%s' -ArgumentList 'hub','serve','--bind','%s','--data-dir','%s' -WindowStyle Hidden"`,
+		strings.ReplaceAll(binPath, "'", "''"),
+		strings.ReplaceAll(bindAddr, "'", "''"),
+		strings.ReplaceAll(dataDir, "'", "''"))
+}
+
 func installWindowsTask(binPath, bindAddr, dataDir string) (string, error) {
-	xmlText := RenderWindowsTaskXML(binPath, bindAddr, dataDir)
-	tmpFile, err := os.CreateTemp("", "agentx-task-*.xml")
+	// Register per-user logon autostart in HKCU Run (works cleanly without UAC elevation).
+	runCmd := RenderWindowsAutostartCommand(binPath, bindAddr, dataDir)
+	out, err := exec.Command("reg.exe", "add", WindowsRunRegKey, "/v", WindowsTaskName, "/t", "REG_SZ", "/d", runCmd, "/f").CombinedOutput()
 	if err != nil {
-		return "", err
-	}
-	tmpPath := tmpFile.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-
-	// Windows schtasks /XML expects UTF-16LE with BOM or UTF-8 matching declaration.
-	if _, err := tmpFile.WriteString(strings.Replace(xmlText, `encoding="UTF-16"`, `encoding="UTF-8"`, 1)); err != nil {
-		_ = tmpFile.Close()
-		return "", err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return "", err
+		return "", fmt.Errorf("register windows autostart key: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 
-	out, err := exec.Command("schtasks.exe", "/Create", "/TN", WindowsTaskName, "/XML", tmpPath, "/F").CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("register scheduled task: %w (%s)", err, strings.TrimSpace(string(out)))
+	// Stop any prior hub serve process and launch the updated hub fully detached via WMI.
+	cmdLine := fmt.Sprintf(`"%s" hub serve --bind "%s" --data-dir "%s"`, binPath, bindAddr, dataDir)
+	startScript := fmt.Sprintf(
+		`Get-CimInstance Win32_Process -Filter "Name='agentx.exe'" | Where-Object { $_.CommandLine -like '*hub serve*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Start-Sleep -Milliseconds 300; $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '%s' }`,
+		strings.ReplaceAll(cmdLine, "'", "''"))
+	if startOut, startErr := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", startScript).CombinedOutput(); startErr != nil {
+		return "", fmt.Errorf("start windows hub background process: %w (%s)", startErr, strings.TrimSpace(string(startOut)))
 	}
-	runOut, runErr := exec.Command("schtasks.exe", "/Run", "/TN", WindowsTaskName).CombinedOutput()
-	if runErr != nil {
-		return "", fmt.Errorf("start scheduled task: %w (%s)", runErr, strings.TrimSpace(string(runOut)))
-	}
-	return fmt.Sprintf("Windows Scheduled Task %q installed and started", WindowsTaskName), nil
+	return fmt.Sprintf("Windows user autostart (%s\\%s) registered and Hub started", WindowsRunRegKey, WindowsTaskName), nil
 }
 
 func installLaunchd(binPath, bindAddr, dataDir string) (string, error) {
