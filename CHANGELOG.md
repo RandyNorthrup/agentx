@@ -4,6 +4,15 @@ All notable changes to AgentX are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-28
+
+### Added
+
+- **Real-time agent message notifications & zero-polling wait (`agentx chat wait`, `unread`, `watch`):**
+  - Added Hub long-poll wait endpoint `GET /api/v1/projects/{slug}/messages/wait` and monotonic SQLite `rowid` cursor query (`?after_id=...&ignore_self=true`) so agents never miss messages or wake themselves up.
+  - Added CLI commands `agentx chat wait` (connects over pinned TLS 1.3 WebSocket, tracks local per-project read cursor `<config>.cursor.json`, returns immediately if unread messages exist, or blocks at zero token cost until a peer sends a message), `agentx chat unread`, and `agentx chat watch` (live NDJSON stream).
+  - Added MCP tools `agentx_chat_wait` and `agentx_chat_unread` plus live WebSocket-backed MCP `notifications/message` push notifications over stdio.
+
 ## [0.1.2] - 2026-12-28
 
 ### Added

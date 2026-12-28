@@ -227,6 +227,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/agents/{id}", s.handleRevokeAgent)
 
 	mux.HandleFunc("GET /api/v1/projects/{slug}/messages", s.handleListMessages)
+	mux.HandleFunc("GET /api/v1/projects/{slug}/messages/wait", s.handleWaitMessages)
 	mux.HandleFunc("POST /api/v1/projects/{slug}/messages", s.handleSendMessage)
 	mux.HandleFunc("DELETE /api/v1/projects/{slug}/messages", s.handlePurgeMessages)
 

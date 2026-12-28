@@ -24,6 +24,8 @@ const (
 	maxJSONBodyBytes     = 2 * 1024 * 1024
 	multipartMemoryLimit = 8 * 1024 * 1024
 	hoursPerDay          = 24
+	defaultWaitSeconds   = 60
+	maxHTTPWaitSeconds   = 300
 )
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -466,12 +468,104 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 			limit = parsed
 		}
 	}
+	afterID := strings.TrimSpace(r.URL.Query().Get("after_id"))
+	ignoreSelf := r.URL.Query().Get("ignore_self") == "true"
+	if afterID != "" {
+		excludeID := ""
+		if ignoreSelf {
+			excludeID = principal.AgentID
+		}
+		msgs, err := s.store.ListMessagesAfter(r.Context(), proj.ID, afterID, limit, excludeID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "list messages after cursor failed")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+		return
+	}
 	msgs, err := s.store.ListMessages(r.Context(), proj.ID, limit, r.URL.Query().Get("q"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "list messages failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+}
+
+func (s *Server) handleWaitMessages(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticateRequest(w, r)
+	if !ok {
+		return
+	}
+	proj, err := s.store.GetProjectBySlug(r.Context(), r.PathValue("slug"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	if !s.requireProjectAccess(w, r, principal, proj.ID, domain.ScopeChatRead) {
+		return
+	}
+
+	timeoutSec := defaultWaitSeconds
+	if raw := r.URL.Query().Get("timeout"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			timeoutSec = parsed
+		}
+	}
+	if timeoutSec > maxHTTPWaitSeconds {
+		timeoutSec = maxHTTPWaitSeconds
+	}
+	afterID := strings.TrimSpace(r.URL.Query().Get("after_id"))
+	ignoreSelf := r.URL.Query().Get("ignore_self") != "false"
+	excludeID := ""
+	if ignoreSelf {
+		excludeID = principal.AgentID
+	}
+
+	// Subscribe BEFORE checking DB so no message arriving mid-query can be missed.
+	eventsCh, unsubscribe := s.broker.Subscribe(principal)
+	defer unsubscribe()
+
+	if afterID != "" {
+		existing, err := s.store.ListMessagesAfter(r.Context(), proj.ID, afterID, domain.DefaultMessageLimit, excludeID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "query unread messages failed")
+			return
+		}
+		if len(existing) > 0 {
+			writeJSON(w, http.StatusOK, map[string]any{"messages": existing, "timed_out": false})
+			return
+		}
+	}
+
+	timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-timer.C:
+			writeJSON(w, http.StatusOK, map[string]any{"messages": []domain.Message{}, "timed_out": true})
+			return
+		case ev, open := <-eventsCh:
+			if !open {
+				writeJSON(w, http.StatusOK, map[string]any{"messages": []domain.Message{}, "timed_out": true})
+				return
+			}
+			if ev.Type != "message.created" || ev.ProjectID != proj.ID {
+				continue
+			}
+			msg, ok := ev.Payload.(domain.Message)
+			if !ok {
+				continue
+			}
+			if ignoreSelf && msg.SenderAgentID == principal.AgentID {
+				continue
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"messages": []domain.Message{msg}, "timed_out": false})
+			return
+		}
+	}
 }
 
 func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {

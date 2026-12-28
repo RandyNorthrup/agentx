@@ -77,7 +77,7 @@ func TestMCPStdioToolsAndBlindClipboard(t *testing.T) {
 	}
 	secretDst := filepath.Join(dir, "db-injected.secret")
 
-	mcpSrv := NewServer(agentAPI)
+	mcpSrv := NewServer(agentAPI, filepath.Join(dir, "agent.toml"))
 
 	runRPC := func(req map[string]any) rpcResponse {
 		b, _ := json.Marshal(req)
@@ -90,8 +90,18 @@ func TestMCPStdioToolsAndBlindClipboard(t *testing.T) {
 			t.Fatalf("CRITICAL LEAK: secret value appeared in MCP stdout: %s", out.String())
 		}
 		var resp rpcResponse
-		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
-			t.Fatalf("decode rpcResponse: %v (%s)", err, out.String())
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			var candidate rpcResponse
+			if err := json.Unmarshal([]byte(trimmed), &candidate); err != nil {
+				t.Fatalf("decode rpcResponse: %v (%s)", err, trimmed)
+			}
+			if candidate.ID != nil {
+				resp = candidate
+			}
 		}
 		return resp
 	}
@@ -178,5 +188,42 @@ func TestMCPStdioToolsAndBlindClipboard(t *testing.T) {
 	gotBytes, err := os.ReadFile(secretDst)
 	if err != nil || string(gotBytes) != secretValue {
 		t.Fatalf("injected file content mismatch: %q err=%v", gotBytes, err)
+	}
+
+	// 6. Test agentx_chat_wait wakes immediately on a peer message.
+	enrolledPeer, err := adminAPI.EnrollAgent(ctx, "general", "", "anthropic", "claude", "win-pc")
+	if err != nil {
+		t.Fatalf("enroll peer: %v", err)
+	}
+	peerAPI, err := client.New(config.ClientConfig{
+		ConfigVersion: config.CurrentConfigVersion,
+		HubURL:        "https://" + ln.Addr().String(),
+		CASHA256:      enrolledPeer.CASHA256,
+		Token:         enrolledPeer.Token,
+		AgentID:       enrolledPeer.Agent.ID,
+		ProjectSlug:   "general",
+	})
+	if err != nil {
+		t.Fatalf("peer client: %v", err)
+	}
+
+	// Mark existing history read first so agentx_chat_wait blocks for new message.
+	_ = runRPC(map[string]any{
+		"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+		"params": map[string]any{"name": "agentx_chat_history", "arguments": map[string]any{"limit": 10}},
+	})
+	go func() {
+		_, _ = peerAPI.SendMessage(ctx, "general", "MCP peer instant wake!", "", false)
+	}()
+	waitResp := runRPC(map[string]any{
+		"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "agentx_chat_wait",
+			"arguments": map[string]any{"timeout_seconds": 5},
+		},
+	})
+	waitJSON, _ := json.Marshal(waitResp.Result)
+	if !strings.Contains(string(waitJSON), "MCP peer instant wake!") {
+		t.Fatalf("expected agentx_chat_wait to wake on peer message, got %s", waitJSON)
 	}
 }

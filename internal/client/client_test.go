@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/RandyNorthrup/agentx/internal/config"
 	"github.com/RandyNorthrup/agentx/internal/domain"
@@ -96,5 +97,50 @@ func TestClientEndToEndAndBlindFileInject(t *testing.T) {
 	gotSecret, err := os.ReadFile(secretOut)
 	if err != nil || string(gotSecret) != "blind-relay-token-value" {
 		t.Fatalf("injected file mismatch: %q err=%v", gotSecret, err)
+	}
+
+	// Real-time WebSocket WaitMessages wakes up immediately on peer message and ignores self.
+	enrolled2, err := adminClient.EnrollAgent(ctx, "general", "", "google", "gemini", "mac-pc")
+	if err != nil {
+		t.Fatalf("EnrollAgent 2: %v", err)
+	}
+	peerClient, err := New(config.ClientConfig{
+		ConfigVersion: config.CurrentConfigVersion,
+		HubURL:        "https://" + ln.Addr().String(),
+		CASHA256:      enrolled2.CASHA256,
+		Token:         enrolled2.Token,
+		AgentID:       enrolled2.Agent.ID,
+		ProjectSlug:   "general",
+	})
+	if err != nil {
+		t.Fatalf("New peer client: %v", err)
+	}
+
+	waitDone := make(chan []domain.Message, 1)
+	go func() {
+		msgs, timedOut, wErr := peerClient.WaitMessages(ctx, "general", "", 5*time.Second, true)
+		if wErr != nil || timedOut {
+			waitDone <- nil
+			return
+		}
+		waitDone <- msgs
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+	if _, err := agentClient.SendMessage(ctx, "general", "realtime ws wake ping", "", false); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	gotMsgs := <-waitDone
+	if len(gotMsgs) != 1 || gotMsgs[0].Body != "realtime ws wake ping" {
+		t.Fatalf("expected instant ws wake message, got %+v", gotMsgs)
+	}
+
+	// Cursor round-trip test.
+	cfgPath := filepath.Join(dir, "peer.toml")
+	if err := WriteCursor(cfgPath, "general", gotMsgs[0].ID); err != nil {
+		t.Fatalf("WriteCursor: %v", err)
+	}
+	if ReadCursor(cfgPath, "general") != gotMsgs[0].ID {
+		t.Fatalf("ReadCursor mismatch")
 	}
 }

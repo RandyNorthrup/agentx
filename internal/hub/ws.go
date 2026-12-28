@@ -67,6 +67,17 @@ func (b *Broker) ActiveCount() int {
 	return len(b.subs)
 }
 
+// Subscribe registers an in-process event subscriber (used by HTTP long-poll wait)
+// and returns the event channel along with an unsubscribe cleanup function.
+func (b *Broker) Subscribe(principal domain.Principal) (<-chan Event, func()) {
+	sub := &subscriber{
+		principal: principal,
+		ch:        make(chan Event, wsSendBufferSize),
+	}
+	b.add(sub)
+	return sub.ch, func() { b.remove(sub) }
+}
+
 // Publish sends ev only to subscribers for whom allow(principal) returns true.
 func (b *Broker) Publish(ev Event, allow func(domain.Principal) bool) {
 	if ev.Timestamp.IsZero() {

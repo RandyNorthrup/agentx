@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/RandyNorthrup/agentx/internal/client"
 	"github.com/RandyNorthrup/agentx/internal/config"
@@ -88,7 +89,7 @@ Commands:
   whoami   Show authenticated human display name and machine handle
   project  list | create | lock | unlock
   agent    list | enroll | revoke
-  chat     send | history
+  chat     send | history | unread | wait | watch
   file     list | upload | download
   clip     list | put | inject | exec | read | burn
   grant    list | request | approve | deny | revoke
@@ -104,14 +105,18 @@ func writeJSONOut(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-func loadClientFromFlag(cfgPath string) (*client.Client, error) {
+func resolveConfigPath(cfgPath string) (string, error) {
 	p := strings.TrimSpace(cfgPath)
 	if p == "" {
-		var err error
-		p, err = config.DefaultClientConfigPath()
-		if err != nil {
-			return nil, err
-		}
+		return config.DefaultClientConfigPath()
+	}
+	return p, nil
+}
+
+func loadClientFromFlag(cfgPath string) (*client.Client, error) {
+	p, err := resolveConfigPath(cfgPath)
+	if err != nil {
+		return nil, err
 	}
 	cfg, err := config.LoadClientConfig(p)
 	if err != nil {
@@ -572,7 +577,7 @@ func runAgent(ctx context.Context, args []string, stdout io.Writer) error {
 
 func runChat(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: agentx chat <send|history>")
+		return errors.New("usage: agentx chat <send|history|unread|wait|watch>")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("chat "+sub, flag.ContinueOnError)
@@ -580,11 +585,19 @@ func runChat(ctx context.Context, args []string, stdout io.Writer) error {
 	project := fs.String("project", "", "project slug")
 	limit := fs.Int("limit", 50, "max messages to return")
 	query := fs.String("query", "", "search filter")
+	afterID := fs.String("after-id", "", "only messages strictly newer than this message ID (defaults to saved local cursor)")
+	timeoutSec := fs.Int("timeout", 300, "wait timeout in seconds (0 = wait forever)")
+	includeSelf := fs.Bool("include-self", false, "include own messages when waiting/watching/checking unread")
+	noMarkRead := fs.Bool("no-mark-read", false, "do not advance local read cursor")
 	allowSensitive := fs.Bool("allow-sensitive", false, "override secret-literal guard")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	api, err := loadClientFromFlag(*cfgPath)
+	resolvedCfgPath, err := resolveConfigPath(*cfgPath)
+	if err != nil {
+		return err
+	}
+	api, err := loadClientFromFlag(resolvedCfgPath)
 	if err != nil {
 		return err
 	}
@@ -602,13 +615,77 @@ func runChat(ctx context.Context, args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if !*noMarkRead {
+			_ = client.WriteCursor(resolvedCfgPath, proj, msg.ID)
+		}
 		return writeJSONOut(stdout, msg)
 	case "history":
 		msgs, err := api.ListMessages(ctx, proj, *limit, *query)
 		if err != nil {
 			return err
 		}
+		if !*noMarkRead && len(msgs) > 0 && strings.TrimSpace(*query) == "" {
+			_ = client.WriteCursor(resolvedCfgPath, proj, msgs[len(msgs)-1].ID)
+		}
 		return writeJSONOut(stdout, msgs)
+	case "unread":
+		cursor := strings.TrimSpace(*afterID)
+		if cursor == "" {
+			cursor = client.ReadCursor(resolvedCfgPath, proj)
+		}
+		msgs, err := api.ListMessagesAfter(ctx, proj, cursor, *limit, !*includeSelf)
+		if err != nil {
+			return err
+		}
+		if !*noMarkRead && len(msgs) > 0 {
+			_ = client.WriteCursor(resolvedCfgPath, proj, msgs[len(msgs)-1].ID)
+		}
+		return writeJSONOut(stdout, msgs)
+	case "wait":
+		cursor := strings.TrimSpace(*afterID)
+		if cursor == "" {
+			cursor = client.ReadCursor(resolvedCfgPath, proj)
+		}
+		var timeout time.Duration
+		if *timeoutSec > 0 {
+			timeout = time.Duration(*timeoutSec) * time.Second
+		}
+		sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		msgs, timedOut, err := api.WaitMessages(sigCtx, proj, cursor, timeout, !*includeSelf)
+		if err != nil {
+			return err
+		}
+		if !*noMarkRead && len(msgs) > 0 {
+			_ = client.WriteCursor(resolvedCfgPath, proj, msgs[len(msgs)-1].ID)
+		}
+		if msgs == nil {
+			msgs = []domain.Message{}
+		}
+		return writeJSONOut(stdout, map[string]any{"messages": msgs, "timed_out": timedOut})
+	case "watch":
+		sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		enc := json.NewEncoder(stdout)
+		selfID := api.Config().AgentID
+		err := api.WatchEvents(sigCtx, proj, func(ev client.EventEnvelope) {
+			if ev.Type == "message.created" {
+				var msg domain.Message
+				if uErr := json.Unmarshal(ev.Payload, &msg); uErr == nil {
+					if !*includeSelf && selfID != "" && msg.SenderAgentID == selfID {
+						return
+					}
+					if !*noMarkRead {
+						_ = client.WriteCursor(resolvedCfgPath, proj, msg.ID)
+					}
+				}
+			}
+			_ = enc.Encode(ev)
+		})
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
 	default:
 		return fmt.Errorf("unknown chat subcommand %q", sub)
 	}
@@ -877,11 +954,15 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	api, err := loadClientFromFlag(*cfgPath)
+	resolved, err := resolveConfigPath(*cfgPath)
 	if err != nil {
 		return err
 	}
-	return mcp.NewServer(api).ServeStdio(ctx, stdin, stdout)
+	api, err := loadClientFromFlag(resolved)
+	if err != nil {
+		return err
+	}
+	return mcp.NewServer(api, resolved).ServeStdio(ctx, stdin, stdout)
 }
 
 func runDeploy(ctx context.Context, args []string, stdout io.Writer) error {

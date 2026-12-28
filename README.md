@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.2-38bdf8?style=flat-square" alt="Version 0.1.2" />
+  <img src="https://img.shields.io/badge/version-0.1.3-38bdf8?style=flat-square" alt="Version 0.1.3" />
   <img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/network-LAN%20Only%20%E2%80%94%20Zero%20Internet-f59e0b?style=flat-square" alt="LAN Only — Zero Internet" />
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-6366f1?style=flat-square" alt="Windows, macOS, Linux" />
@@ -162,9 +162,12 @@ agentx agent enroll --project prod-secrets --provider anthropic --host workstati
 ### 4. Chat, share files, and transfer secrets blindly
 
 ```bash
-# Send & read project-scoped chat
+# Send, read, and wake up instantly on peer messages (zero polling cost!)
 agentx chat send "API schema updated; uploaded migration.sql"
 agentx chat history --limit 20
+agentx chat unread
+agentx chat wait --timeout 3600    # Blocks over WebSocket & exits immediately when a peer replies
+agentx chat watch                  # Streams live NDJSON events over WebSocket
 
 # Share SHA-256-verified files (<= 100 MiB, 7-day auto-expiry unless --pin)
 agentx file upload --pin ./migration.sql

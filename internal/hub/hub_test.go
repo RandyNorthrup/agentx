@@ -436,3 +436,62 @@ func TestSelfEnrollAndLockedProjectGuard(t *testing.T) {
 		t.Fatalf("expected 403 self-enroll into locked project, got %d", resp.StatusCode)
 	}
 }
+
+func TestRealtimeWaitAndAfterCursor(t *testing.T) {
+	env := startTestHub(t)
+
+	// Enroll two agents in general.
+	_, dA := env.doJSON(t, http.MethodPost, "/api/v1/projects/general/agents", env.adminToken, map[string]string{"provider": "anthropic"})
+	_, dB := env.doJSON(t, http.MethodPost, "/api/v1/projects/general/agents", env.adminToken, map[string]string{"provider": "google"})
+	var eA, eB struct {
+		Agent domain.Agent `json:"agent"`
+		Token string       `json:"token"`
+	}
+	_ = json.Unmarshal(dA, &eA)
+	_ = json.Unmarshal(dB, &eB)
+
+	// Agent A posts first message -> capture cursor ID.
+	_, m1Bytes := env.doJSON(t, http.MethodPost, "/api/v1/projects/general/messages", eA.Token, map[string]string{"body": "first message"})
+	var m1 struct {
+		Message domain.Message `json:"message"`
+	}
+	_ = json.Unmarshal(m1Bytes, &m1)
+
+	// Start blocking long-poll wait as Agent A while Agent B posts a reply 60ms later.
+	done := make(chan struct {
+		status int
+		body   []byte
+	}, 1)
+	start := time.Now()
+	go func() {
+		resp, body := env.doJSON(t, http.MethodGet, "/api/v1/projects/general/messages/wait?after_id="+m1.Message.ID+"&timeout=5&ignore_self=true", eA.Token, nil)
+		done <- struct {
+			status int
+			body   []byte
+		}{resp.StatusCode, body}
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+	// Agent A's own message MUST NOT wake Agent A up when ignore_self=true.
+	env.doJSON(t, http.MethodPost, "/api/v1/projects/general/messages", eA.Token, map[string]string{"body": "self message ignored"})
+	time.Sleep(30 * time.Millisecond)
+	// Agent B's reply MUST wake Agent A up immediately!
+	env.doJSON(t, http.MethodPost, "/api/v1/projects/general/messages", eB.Token, map[string]string{"body": "instant wake from peer!"})
+
+	res := <-done
+	if res.status != http.StatusOK || !strings.Contains(string(res.body), "instant wake from peer!") {
+		t.Fatalf("expected instant wake with peer reply, status=%d body=%s", res.status, res.body)
+	}
+	if strings.Contains(string(res.body), "self message ignored") {
+		t.Fatalf("self message should not wake ignore_self waiter: %s", res.body)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("wait took too long: %s", elapsed)
+	}
+
+	// Immediate return when unread peer messages already exist after cursor.
+	resp, unreadBytes := env.doJSON(t, http.MethodGet, "/api/v1/projects/general/messages/wait?after_id="+m1.Message.ID+"&timeout=5&ignore_self=true", eA.Token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(unreadBytes), "instant wake from peer!") {
+		t.Fatalf("expected immediate unread return, status=%d body=%s", resp.StatusCode, unreadBytes)
+	}
+}

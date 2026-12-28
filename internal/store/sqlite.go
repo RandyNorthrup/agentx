@@ -550,6 +550,61 @@ WHERE m.project_id = ?`
 	return rev, nil
 }
 
+// ListMessagesAfter returns messages strictly newer than afterID (by SQLite rowid order)
+// inside projectID. When excludeAgentID is non-empty, messages sent by that agent are skipped.
+func (s *Store) ListMessagesAfter(ctx context.Context, projectID, afterID string, limit int, excludeAgentID string) ([]domain.Message, error) {
+	if limit <= 0 {
+		limit = domain.DefaultMessageLimit
+	}
+	if limit > domain.MaxMessageLimit {
+		limit = domain.MaxMessageLimit
+	}
+
+	var afterRowID int64
+	if strings.TrimSpace(afterID) != "" {
+		err := s.db.QueryRowContext(ctx,
+			`SELECT rowid FROM messages WHERE id = ? AND project_id = ?`, afterID, projectID).
+			Scan(&afterRowID)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Unknown/purged cursor: return latest messages rather than silently dropping everything.
+			afterRowID = 0
+		} else if err != nil {
+			return nil, err
+		}
+	}
+
+	q := `
+SELECT m.id, m.project_id, p.slug, m.sender_agent_id, m.sender_display_name, m.sender_handle, m.body, m.reply_to_id, m.created_at
+FROM messages m
+JOIN projects p ON p.id = m.project_id
+WHERE m.project_id = ? AND m.rowid > ?`
+	args := []any{projectID, afterRowID}
+	if strings.TrimSpace(excludeAgentID) != "" {
+		q += ` AND m.sender_agent_id != ?`
+		args = append(args, excludeAgentID)
+	}
+	q += ` ORDER BY m.rowid ASC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]domain.Message, 0)
+	for rows.Next() {
+		var m domain.Message
+		var createdStr string
+		if err := rows.Scan(&m.ID, &m.ProjectID, &m.ProjectSlug, &m.SenderAgentID,
+			&m.SenderDisplayName, &m.SenderHandle, &m.Body, &m.ReplyToID, &createdStr); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = parseTime(createdStr)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // PurgeMessages deletes all chat history for a project.
 func (s *Store) PurgeMessages(ctx context.Context, projectID string) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM messages WHERE project_id = ?`, projectID)

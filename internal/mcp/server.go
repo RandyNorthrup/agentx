@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/RandyNorthrup/agentx/internal/client"
 	"github.com/RandyNorthrup/agentx/internal/domain"
@@ -47,19 +49,54 @@ type toolDefinition struct {
 
 // Server implements a provider-agnostic Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
 type Server struct {
-	api *client.Client
+	api        *client.Client
+	configPath string
 }
 
 // NewServer creates an MCP server backed by a pinned TLS AgentX Hub client.
-func NewServer(api *client.Client) *Server {
-	return &Server{api: api}
+func NewServer(api *client.Client, configPath string) *Server {
+	return &Server{api: api, configPath: configPath}
 }
 
-// ServeStdio processes newline-delimited JSON-RPC 2.0 requests from in and writes responses to out.
+// ServeStdio processes newline-delimited JSON-RPC 2.0 requests from in, writes responses to out,
+// and forwards live Hub WebSocket events as MCP notifications/logging/message pushes.
 func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxRPCScannerBytes)
 	enc := json.NewEncoder(out)
+	var writeMu sync.Mutex
+	writeLine := func(v any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return enc.Encode(v)
+	}
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+
+	// Stream live Hub events as MCP logging notifications so MCP clients get real-time pushes.
+	go func() {
+		selfID := s.api.Config().AgentID
+		_ = s.api.WatchEvents(watchCtx, s.api.Config().ProjectSlug, func(ev client.EventEnvelope) {
+			if isSelfEvent(ev, selfID) {
+				return
+			}
+			_ = writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "notifications/message",
+				"params": map[string]any{
+					"level":  "info",
+					"logger": "agentx." + ev.Type,
+					"data": map[string]any{
+						"type":         ev.Type,
+						"project_slug": ev.ProjectSlug,
+						"payload":      json.RawMessage(ev.Payload),
+						"timestamp":    ev.Timestamp,
+					},
+				},
+			})
+		})
+	}()
 
 	for scanner.Scan() {
 		select {
@@ -73,7 +110,7 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) er
 		}
 		var req rpcRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			_ = enc.Encode(rpcResponse{
+			_ = writeLine(rpcResponse{
 				JSONRPC: "2.0",
 				Error:   &rpcError{Code: -32700, Message: "parse error: " + err.Error()},
 			})
@@ -84,11 +121,26 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) er
 			continue
 		}
 		resp := s.handleRequest(ctx, req)
-		if err := enc.Encode(resp); err != nil {
+		if err := writeLine(resp); err != nil {
 			return err
 		}
 	}
 	return scanner.Err()
+}
+
+func isSelfEvent(ev client.EventEnvelope, selfID string) bool {
+	if selfID == "" {
+		return false
+	}
+	var ids struct {
+		SenderAgentID   string `json:"sender_agent_id"`
+		UploaderAgentID string `json:"uploader_agent_id"`
+		CreatorAgentID  string `json:"creator_agent_id"`
+	}
+	if err := json.Unmarshal(ev.Payload, &ids); err != nil {
+		return false
+	}
+	return ids.SenderAgentID == selfID || ids.UploaderAgentID == selfID || ids.CreatorAgentID == selfID
 }
 
 func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse {
@@ -100,7 +152,8 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 			Result: map[string]any{
 				"protocolVersion": mcpProtocolVersion,
 				"capabilities": map[string]any{
-					"tools": map[string]any{"listChanged": false},
+					"tools":   map[string]any{"listChanged": false},
+					"logging": map[string]any{},
 				},
 				"serverInfo": map[string]string{
 					"name":    "agentx",
@@ -201,7 +254,60 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if limit <= 0 {
 			limit = 50
 		}
-		return s.api.ListMessages(ctx, s.defaultProject(args.Project), limit, args.Query)
+		proj := s.defaultProject(args.Project)
+		msgs, err := s.api.ListMessages(ctx, proj, limit, args.Query)
+		if err == nil && len(msgs) > 0 && s.configPath != "" {
+			_ = client.WriteCursor(s.configPath, proj, msgs[len(msgs)-1].ID)
+		}
+		return msgs, err
+
+	case "agentx_chat_unread":
+		var args struct {
+			Project     string `json:"project"`
+			AfterID     string `json:"after_id"`
+			IncludeSelf bool   `json:"include_self"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, err
+		}
+		proj := s.defaultProject(args.Project)
+		cursor := strings.TrimSpace(args.AfterID)
+		if cursor == "" && s.configPath != "" {
+			cursor = client.ReadCursor(s.configPath, proj)
+		}
+		msgs, err := s.api.ListMessagesAfter(ctx, proj, cursor, domain.DefaultMessageLimit, !args.IncludeSelf)
+		if err == nil && len(msgs) > 0 && s.configPath != "" {
+			_ = client.WriteCursor(s.configPath, proj, msgs[len(msgs)-1].ID)
+		}
+		return msgs, err
+
+	case "agentx_chat_wait":
+		var args struct {
+			Project        string `json:"project"`
+			AfterID        string `json:"after_id"`
+			TimeoutSeconds int    `json:"timeout_seconds"`
+			IncludeSelf    bool   `json:"include_self"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, err
+		}
+		proj := s.defaultProject(args.Project)
+		cursor := strings.TrimSpace(args.AfterID)
+		if cursor == "" && s.configPath != "" {
+			cursor = client.ReadCursor(s.configPath, proj)
+		}
+		timeoutSec := args.TimeoutSeconds
+		if timeoutSec <= 0 {
+			timeoutSec = 300
+		}
+		msgs, timedOut, err := s.api.WaitMessages(ctx, proj, cursor, time.Duration(timeoutSec)*time.Second, !args.IncludeSelf)
+		if err != nil {
+			return nil, err
+		}
+		if len(msgs) > 0 && s.configPath != "" {
+			_ = client.WriteCursor(s.configPath, proj, msgs[len(msgs)-1].ID)
+		}
+		return map[string]any{"messages": msgs, "timed_out": timedOut}, nil
 
 	case "agentx_file_list":
 		var args struct {
@@ -394,6 +500,31 @@ func toolCatalog() []toolDefinition {
 					"project": map[string]string{"type": "string"},
 					"limit":   map[string]string{"type": "integer"},
 					"query":   map[string]string{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "agentx_chat_unread",
+			Description: "Fetch only unread messages from peers since the saved local cursor (or after_id) and advance the cursor.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project":      map[string]string{"type": "string"},
+					"after_id":     map[string]string{"type": "string"},
+					"include_self": map[string]string{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "agentx_chat_wait",
+			Description: "Block over WebSocket at zero polling cost until a peer sends a new message in the project room (returns immediately if unread messages exist).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project":         map[string]string{"type": "string"},
+					"after_id":        map[string]string{"type": "string"},
+					"timeout_seconds": map[string]string{"type": "integer"},
+					"include_self":    map[string]string{"type": "boolean"},
 				},
 			},
 		},
