@@ -1,0 +1,48 @@
+# Private operational configs, SSH inventories, secrets, and local state
+.env
+.env.*
+!.env.example
+deploy/inventory.local.toml
+deploy/inventory.local.*
+deploy/*.local.*
+*.pem
+*.key
+*.crt
+*.p12
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Build artifacts & release outputs
+bin/
+dist/
+build/
+coverage
+coverage/
+*.exe
+*.out
+*.test
+internal/ui/dist/*
+!internal/ui/dist/.gitkeep
+
+# Node / Web tooling
+web/node_modules/
+web/dist/
+web/coverage/
+web/.vite/
+
+# Local verification reports & temporary scratch
+reports/
+tmp/
+.tmp/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo

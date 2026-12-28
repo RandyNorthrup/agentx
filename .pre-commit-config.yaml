@@ -1,0 +1,64 @@
+# Pre-commit hooks for AgentX
+# Install: pre-commit install
+# Run all: pre-commit run --all-files
+
+fail_fast: false
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-symlinks
+      - id: destroyed-symlinks
+      - id: mixed-line-ending
+        args: [--fix=no]
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: check-json
+        exclude: '(^|/)tsconfig(?:\.[^/]+)?\.json$|(^|/)knip\.jsonc$'
+      - id: check-yaml
+      - id: check-toml
+      - id: detect-private-key
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.30.1
+    hooks:
+      - id: zizmor
+        args: [--no-progress, --offline]
+
+  - repo: local
+    hooks:
+      - id: gofmt-check
+        name: gofmt check
+        entry: pwsh -NoProfile -Command "$out = gofmt -l cmd internal; if ($out) { Write-Error $out; exit 1 }"
+        language: system
+        types: [go]
+        pass_filenames: false
+
+      - id: go-vet
+        name: go vet
+        entry: go vet ./cmd/... ./internal/...
+        language: system
+        types: [go]
+        pass_filenames: false
+
+      - id: psscriptanalyzer
+        name: PSScriptAnalyzer (strict)
+        entry: pwsh -NoProfile -Command "Invoke-ScriptAnalyzer -Path scripts -Recurse -Settings ./PSScriptAnalyzerSettings.psd1 -EnableExit -ErrorAction Stop"
+        language: system
+        files: \.(ps1|psm1|psd1)$
+        pass_filenames: false

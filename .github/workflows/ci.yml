@@ -1,0 +1,182 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflow-lint:
+    name: Workflow Security & Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install actionlint
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+      - name: Run actionlint
+        run: actionlint
+
+      - name: Run zizmor
+        run: |
+          python3 -m pip install --no-cache-dir zizmor==1.25.2
+          zizmor --no-progress --offline .github/workflows
+
+  secrets-and-supply-chain:
+    name: Secrets & Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install gitleaks, govulncheck, osv-scanner
+        run: |
+          go install github.com/gitleaks/gitleaks/v8@v8.30.1
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.6.0
+
+      - name: Run gitleaks on full git history
+        run: gitleaks git --redact --verbose
+
+      - name: Run govulncheck
+        run: govulncheck ./cmd/... ./internal/...
+
+      - name: Run OSV-Scanner
+        run: osv-scanner scan source -r .
+
+  web-quality:
+    name: Web UI Quality & Accessibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install locked Web dependencies
+        working-directory: web
+        run: npm ci --ignore-scripts
+
+      - name: Run Web quality gates
+        working-directory: web
+        run: npm run quality
+
+      - name: Run npm audit
+        working-directory: web
+        run: npm run security:audit
+
+  go-matrix:
+    name: Go Build, Lint & Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build embedded Web UI
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Check gofmt
+        shell: pwsh
+        run: |
+          $unformatted = gofmt -l cmd internal
+          if ($unformatted) {
+            Write-Error "Unformatted Go files:`n$unformatted"
+            exit 1
+          }
+
+      - name: Run go vet
+        run: go vet ./cmd/... ./internal/...
+
+      - name: Install staticcheck and deadcode
+        if: runner.os == 'Linux'
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install golang.org/x/tools/cmd/deadcode@v0.54.0
+
+      - name: Run staticcheck and deadcode
+        if: runner.os == 'Linux'
+        run: |
+          staticcheck ./cmd/... ./internal/...
+          deadcode ./cmd/agentx
+
+      - name: Run Go tests (with race detector on POSIX)
+        shell: pwsh
+        run: |
+          if ($IsLinux -or $IsMacOS) {
+            go test -race -count=1 ./cmd/... ./internal/...
+          } else {
+            go test -count=1 ./cmd/... ./internal/...
+          }
+
+      - name: Build static release binary
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $ext = if ($IsWindows) { ".exe" } else { "" }
+          go build -trimpath -o "bin/agentx$ext" ./cmd/agentx
+          & "./bin/agentx$ext" version
+
+      - name: Run red drills on Linux
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: pwsh -NoProfile -File ./scripts/red-drills.ps1 -CI

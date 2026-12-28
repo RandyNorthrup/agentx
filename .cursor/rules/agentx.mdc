@@ -1,0 +1,6 @@
+---
+description: Canonical project rules for AgentX
+alwaysApply: true
+---
+
+Follow the canonical project rules in `AGENTS.md`, the confirmed product contract in `PROJECT_BRIEF.md`, and the delivery ledger in `PLAN.md`. Do not duplicate or override policies outside `AGENTS.md`.

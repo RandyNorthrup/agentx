@@ -1,0 +1,29 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/main.ts", "tests/**/*.test.ts", "vite.config.ts"],
+  "project": ["src/**/*.ts", "tests/**/*.ts", "vite.config.ts"],
+  "ignore": ["**/*.d.ts", "dist/**", "coverage/**"],
+  "ignoreDependencies": [
+    "prettier",
+    "stylelint",
+    "stylelint-config-standard",
+    "html-validate",
+    "dpdm",
+    "jscpd",
+    "@vitest/coverage-v8",
+    "jsdom"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "rules": {
+    "files": "error",
+    "dependencies": "error",
+    "devDependencies": "error",
+    "unlisted": "error",
+    "unresolved": "error",
+    "exports": "error",
+    "types": "error",
+    "duplicates": "error",
+    "binaries": "error",
+    "enumMembers": "error"
+  }
+}

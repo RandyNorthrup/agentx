@@ -1,0 +1,40 @@
+# AgentX SSH Fleet Inventory Example (Safe to Commit)
+# Copy this file to deploy/inventory.local.toml (gitignored) and fill in your real LAN hosts.
+# NEVER commit private LAN IP addresses, real hostnames, or credentials.
+
+inventory_version = 1
+
+[hub]
+# Private LAN URL clients use to connect to the Hub (must be RFC1918/RFC4193/RFC6598/loopback)
+url = "https://192.0.2.10:8443"
+bind = "0.0.0.0:8443"
+default_project = "general"
+
+[[hosts]]
+# SSH host alias from ~/.ssh/config (or user@host)
+ssh_host = "workstation-linux"
+os = "linux"          # linux | darwin | windows
+arch = "amd64"        # amd64 | arm64
+shell = "posix"       # posix | powershell
+project = "general"
+agent_name = ""       # Optional fixed human first name; blank auto-assigns a curated name
+provider = "any"      # Optional provider label (anthropic, openai, google, ollama, any)
+autostart = false     # Optional local background agent sync service
+
+[[hosts]]
+ssh_host = "workstation-mac"
+os = "darwin"
+arch = "arm64"
+shell = "posix"
+project = "general"
+provider = "any"
+autostart = false
+
+[[hosts]]
+ssh_host = "workstation-win"
+os = "windows"
+arch = "amd64"
+shell = "powershell"
+project = "general"
+provider = "any"
+autostart = false
