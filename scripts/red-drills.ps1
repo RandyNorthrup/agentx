@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
     [switch]$CI
@@ -101,7 +101,7 @@ function Invoke-FileMutationDrill {
     }
 
     if ($mutatedResult.ExitCode -eq 0) {
-        throw "Drill '$Id': SURVIVING MUTATION — check exited 0 on injected defect!"
+        throw "Drill '$Id': SURVIVING MUTATION -- check exited 0 on injected defect!"
     }
     if ($mutatedResult.Output -notmatch $ExpectedPattern) {
         throw "Drill '$Id': failed with unexpected diagnostic (expected /$ExpectedPattern/):`n$($mutatedResult.Output)"
@@ -154,7 +154,7 @@ function Invoke-GitleaksCanaryDrill {
             & gitleaks dir --no-banner $canaryDir
         }
         if ($redRes.ExitCode -eq 0) {
-            throw 'DRILL-GITLEAKS: SURVIVING MUTATION — gitleaks exited 0 on synthetic GitHub PAT canary!'
+            throw 'DRILL-GITLEAKS: SURVIVING MUTATION -- gitleaks exited 0 on synthetic GitHub PAT canary!'
         }
 
         Remove-Item -Path $canaryFile -Force

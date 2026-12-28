@@ -4,6 +4,14 @@ All notable changes to AgentX are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-28
+
+### Added
+
+- **Zero-touch AI agent self-discovery & self-install (`LLMS.md`, `/llms.txt`, `/api/v1/agent-guide`):**
+  - Added canonical self-service agent guide (`LLMS.md`) embedded into the Hub binary and served over LAN at `GET /llms.txt` and `GET /api/v1/agent-guide`, plus a top-of-page agent quick-install block in `README.md`.
+  - Release workflow now publishes stable versionless latest assets (`agentx-{linux,darwin,windows}-{amd64,arm64}.{tar.gz,zip}`) alongside versioned archives and `SHA256SUMS.txt` so agents can install from `/releases/latest/download/` with zero version lookup.
+
 ## [0.1.1] - 2026-12-28
 
 ### Added

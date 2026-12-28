@@ -3,6 +3,8 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,5 +36,25 @@ func TestEmbeddedUIHandlerEnforcesStrictOfflineCSP(t *testing.T) {
 	h.ServeHTTP(recSPA, reqSPA)
 	if recSPA.Code != http.StatusOK || recSPA.Header().Get("Content-Security-Policy") != ContentSecurityPolicy {
 		t.Fatalf("SPA fallback failed: status=%d csp=%q", recSPA.Code, recSPA.Header().Get("Content-Security-Policy"))
+	}
+}
+
+func TestAgentGuideHandlerMatchesCanonicalLLMSDoc(t *testing.T) {
+	canonical, err := os.ReadFile(filepath.Join("..", "..", "LLMS.md"))
+	if err != nil {
+		t.Fatalf("read canonical LLMS.md: %v", err)
+	}
+	// Normalize CRLF/LF for cross-OS git checkout consistency.
+	normCanonical := strings.ReplaceAll(string(canonical), "\r\n", "\n")
+	normEmbedded := strings.ReplaceAll(AgentGuideMarkdown, "\r\n", "\n")
+	if normEmbedded != normCanonical {
+		t.Fatal("internal/ui/agent_guide.md drifted from canonical LLMS.md")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/llms.txt", nil)
+	rec := httptest.NewRecorder()
+	GuideHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "agentx join") {
+		t.Fatalf("GuideHandler failed: status=%d", rec.Code)
 	}
 }

@@ -59,15 +59,17 @@ jobs:
             GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath \
               -ldflags "-s -w -X github.com/RandyNorthrup/agentx/internal/domain.Version=${VERSION}" \
               -o "${STAGE}/agentx${EXT}" ./cmd/agentx
-            cp README.md LICENSE SECURITY.md "$STAGE/"
+            cp README.md LLMS.md LICENSE SECURITY.md "$STAGE/"
             if [ "$GOOS" = "windows" ]; then
-              (cd "$STAGE" && zip -q "../agentx_${VERSION}_${GOOS}_${GOARCH}.zip" "agentx${EXT}" README.md LICENSE SECURITY.md)
+              (cd "$STAGE" && zip -q "../agentx_${VERSION}_${GOOS}_${GOARCH}.zip" "agentx${EXT}" README.md LLMS.md LICENSE SECURITY.md)
+              cp "dist/agentx_${VERSION}_${GOOS}_${GOARCH}.zip" "dist/agentx-${GOOS}-${GOARCH}.zip"
             else
-              tar -C "$STAGE" -czf "dist/agentx_${VERSION}_${GOOS}_${GOARCH}.tar.gz" "agentx${EXT}" README.md LICENSE SECURITY.md
+              tar -C "$STAGE" -czf "dist/agentx_${VERSION}_${GOOS}_${GOARCH}.tar.gz" "agentx${EXT}" README.md LLMS.md LICENSE SECURITY.md
+              cp "dist/agentx_${VERSION}_${GOOS}_${GOARCH}.tar.gz" "dist/agentx-${GOOS}-${GOARCH}.tar.gz"
             fi
             rm -rf "$STAGE"
           done
-          (cd dist && sha256sum agentx_* > SHA256SUMS.txt)
+          (cd dist && sha256sum agentx_* agentx-* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Create GitHub Release
@@ -75,6 +77,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG_NAME" dist/agentx_* dist/SHA256SUMS.txt \
+          gh release create "$TAG_NAME" dist/agentx_* dist/agentx-* dist/SHA256SUMS.txt \
             --title "AgentX ${TAG_NAME}" \
             --generate-notes

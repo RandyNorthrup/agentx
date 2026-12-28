@@ -211,6 +211,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.Handle("GET /llms.txt", ui.GuideHandler())
+	mux.Handle("GET /api/v1/agent-guide", ui.GuideHandler())
 	mux.HandleFunc("POST /api/v1/enroll", s.handleSelfEnroll)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)

@@ -10,7 +10,7 @@ import (
 )
 
 // Version is the semantic version of AgentX, overridable via linker flags.
-var Version = "0.1.1"
+var Version = "0.1.2"
 
 // Protocol and resource limits (named constants — no unexplained literals).
 const (
