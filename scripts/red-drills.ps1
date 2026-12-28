@@ -233,7 +233,17 @@ Invoke-FileMutationDrill `
     -WorkingDirectory $RepoRoot `
     -CheckCommand { & go test -count=1 -run TestFileStoreDetectsCorruption ./internal/files }
 
-# 6. Web TypeScript/ESLint/Accessibility gate
+# 6. Locked project self-enrollment guard
+Invoke-FileMutationDrill `
+    -Id 'DRILL-SELF-ENROLL-LOCKED' `
+    -TargetRelativePath 'internal/hub/handlers.go' `
+    -FindText 'if proj.Locked {' `
+    -ReplaceText 'if false && proj.Locked {' `
+    -ExpectedPattern 'FAIL: TestSelfEnrollAndLockedProjectGuard' `
+    -WorkingDirectory $RepoRoot `
+    -CheckCommand { & go test -count=1 -run TestSelfEnrollAndLockedProjectGuard ./internal/hub }
+
+# 7. Web TypeScript/ESLint/Accessibility gate
 Invoke-FileMutationDrill `
     -Id 'DRILL-WEB-ACCESSIBILITY' `
     -TargetRelativePath 'web/src/render.ts' `

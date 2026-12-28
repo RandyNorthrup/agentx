@@ -390,3 +390,49 @@ func TestAuthAndAdminBoundaries(t *testing.T) {
 		t.Fatalf("session cookie missing security attributes: %+v", cookies)
 	}
 }
+
+func TestSelfEnrollAndLockedProjectGuard(t *testing.T) {
+	env := startTestHub(t)
+
+	// 1. Self-enroll directly into a brand new project 'lobby' with zero bearer token!
+	resp, data := env.doJSON(t, http.MethodPost, "/api/v1/enroll", "", map[string]string{
+		"project":  "lobby",
+		"provider": "ollama",
+		"host":     "linux-air",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 on self-enroll, got %d (%s)", resp.StatusCode, data)
+	}
+	var selfEnrolled struct {
+		Agent    domain.Agent `json:"agent"`
+		Token    string       `json:"token"`
+		CASHA256 string       `json:"ca_sha256"`
+	}
+	_ = json.Unmarshal(data, &selfEnrolled)
+	if selfEnrolled.Agent.DisplayName != "Maya · lobby" || selfEnrolled.CASHA256 != env.caSHA256 {
+		t.Fatalf("unexpected self-enroll payload: %+v", selfEnrolled)
+	}
+
+	// 2. Self-enrolled agent can chat in 'lobby', but is STILL strictly isolated (403) from 'general'!
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/v1/projects/lobby/messages", selfEnrolled.Token, map[string]string{"body": "hello lobby"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 in own project, got %d", resp.StatusCode)
+	}
+	resp, _ = env.doJSON(t, http.MethodGet, "/api/v1/projects/general/messages", selfEnrolled.Token, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 cross-project isolation for self-enrolled agent, got %d", resp.StatusCode)
+	}
+
+	// 3. Operator locks 'lobby' -> further self-enrollment into 'lobby' MUST return 403 Forbidden!
+	resp, _ = env.doJSON(t, http.MethodPatch, "/api/v1/projects/lobby/lock", env.adminToken, map[string]bool{"locked": true})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("lock project failed: %d", resp.StatusCode)
+	}
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/v1/enroll", "", map[string]string{
+		"project": "lobby",
+		"host":    "intruder-box",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 self-enroll into locked project, got %d", resp.StatusCode)
+	}
+}

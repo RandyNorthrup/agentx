@@ -211,12 +211,14 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("POST /api/v1/enroll", s.handleSelfEnroll)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/v1/auth/me", s.handleMe)
 
 	mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
+	mux.HandleFunc("PATCH /api/v1/projects/{slug}/lock", s.handleLockProject)
 
 	mux.HandleFunc("GET /api/v1/projects/{slug}/agents", s.handleListAgents)
 	mux.HandleFunc("POST /api/v1/projects/{slug}/agents", s.handleCreateAgent)

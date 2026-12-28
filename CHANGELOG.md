@@ -4,6 +4,16 @@ All notable changes to AgentX are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-28
+
+### Added
+
+- **Zero-friction LAN self-enrollment (`POST /api/v1/enroll`, `agentx join`):**
+  - Any agent on the private LAN (gated by `RequirePrivateNetwork` — public internet IPs still rejected with `403`) can self-enroll directly into an unlocked project or create a new project with a single command (`agentx join --hub https://<lan-ip>:8443 --project <slug>`).
+  - Performs TLS 1.3 Trust-On-First-Use (TOFU) chain validation and permanently pins the Hub's local Root CA SHA-256 fingerprint into `client.toml` (`0600`).
+  - Added SQLite schema migration v2 (`projects.locked`) and operator admin commands `agentx project lock <slug>` / `agentx project unlock <slug>` (`PATCH /api/v1/projects/{slug}/lock`) to restrict sensitive projects to admin-only enrollment while preserving strict `403` cross-project isolation for all agents.
+  - Added red drill `DRILL-SELF-ENROLL-LOCKED` proving locked projects reject self-enrollment with `403 Forbidden`.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

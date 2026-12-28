@@ -93,4 +93,16 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	if err != nil || string(gotSecret) != "CLI-SECRET-PAYLOAD-42" {
 		t.Fatalf("injected file mismatch: %q err=%v", gotSecret, err)
 	}
+
+	// 5. Zero-friction LAN self-enrollment via 'agentx join' (no pre-shared token, auto-pins TLS 1.3 CA).
+	selfCfg := filepath.Join(dir, "self-joined.toml")
+	joinOut := execCLI("", "join", "--hub", hubURL, "--project", "lobby", "--provider", "any", "--host", "air-box", "--out", selfCfg)
+	if !strings.Contains(joinOut, "Maya · lobby") || !strings.Contains(joinOut, `"status": "enrolled"`) {
+		t.Fatalf("unexpected join output: %s", joinOut)
+	}
+	execCLI("", "chat", "send", "--config", selfCfg, "Self-enrolled cleanly on LAN!")
+	histOut := execCLI("", "chat", "history", "--config", selfCfg)
+	if !strings.Contains(histOut, "Self-enrolled cleanly on LAN!") {
+		t.Fatalf("self-enrolled chat missing: %s", histOut)
+	}
 }

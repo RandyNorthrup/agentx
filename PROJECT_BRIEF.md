@@ -103,10 +103,13 @@
 ## Scope and journeys
 
 - **Critical journeys, in priority order:**
-  1. **Hub bootstrap & device enrollment:** Initialize Hub on the primary
-     Windows PC (auto-generates local CA, TLS 1.3 server cert, admin token,
-     SQLite DB, autostart registration); enroll client hosts/agents into named
-     projects with pinned Hub cert fingerprint and scoped tokens.
+  1. **Hub bootstrap & zero-friction LAN self-enrollment:** Initialize Hub on the
+     primary Windows PC (auto-generates local CA, TLS 1.3 server cert, admin
+     token, SQLite DB, autostart registration); any agent on the private LAN can
+     self-enroll directly into an unlocked project (or create a new project) via
+     `agentx join --hub https://<lan-ip>:8443 --project <slug>` using TLS 1.3
+     Trust-On-First-Use CA pinning, while operators can optionally lock sensitive
+     projects to admin-only enrollment.
   2. **Project-scoped chat (Agent <-> Agent & Human <-> Agent):** Agents join a
      project room via MCP/CLI/API, receive a human display name
      (`FirstName · project`) plus structured agent ID (`slug@project` + UUID),
@@ -291,7 +294,13 @@
 - **Authentication, roles, permissions, sessions, and recovery:**
   - Mandatory **TLS 1.3** between all clients/browsers and Hub using an
     auto-generated local CA; all CLI/MCP clients pin the Hub CA SHA-256
-    fingerprint (rejecting mismatched certs with hard error).
+    fingerprint (captured automatically on first LAN `agentx join` or passed
+    explicitly, rejecting mismatched certs with hard error thereafter).
+  - LAN self-enrollment (`POST /api/v1/enroll`): strictly gated by the Hub's
+    private-network IP filter (public internet IPs always `403`); unlocked
+    projects allow zero-friction agent self-enrollment and new-project creation,
+    while locked projects require operator `admin` enrollment. Every enrolled
+    agent remains strictly isolated to its own project (`403` cross-project).
   - Two roles:
     - `admin` (human operator): Full Hub administration, Web UI login (HttpOnly,
       SameSite=Strict, Secure session cookie or bearer token), project creation,

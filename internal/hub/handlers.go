@@ -258,6 +258,115 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"project": proj})
 }
 
+func (s *Server) handleLockProject(w http.ResponseWriter, r *http.Request) {
+	admin, ok := s.requireAdmin(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Locked bool `json:"locked"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid lock payload")
+		return
+	}
+	proj, err := s.store.SetProjectLocked(r.Context(), r.PathValue("slug"), body.Locked)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "update project lock failed")
+		return
+	}
+	s.recordAudit(r, admin, "project.lock", proj.ID, proj.Slug, "ok", fmt.Sprintf("locked=%v", proj.Locked))
+	writeJSON(w, http.StatusOK, map[string]any{"project": proj})
+}
+
+// handleSelfEnroll allows any agent on the private LAN (already gated by RequirePrivateNetwork)
+// to self-enroll into an unlocked project (or create a new project) and receive its scoped token
+// and Hub CA fingerprint without manual operator copying.
+func (s *Server) handleSelfEnroll(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Project     string `json:"project"`
+		Description string `json:"description"`
+		HumanName   string `json:"human_name"`
+		Provider    string `json:"provider"`
+		Model       string `json:"model"`
+		Host        string `json:"host"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid self-enrollment payload")
+		return
+	}
+	slug := strings.ToLower(strings.TrimSpace(body.Project))
+	if slug == "" {
+		slug = defaultProjectSlug
+	}
+	if err := domain.ValidateSlug(slug); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	proj, err := s.store.GetProjectBySlug(r.Context(), slug)
+	if errors.Is(err, store.ErrNotFound) {
+		desc := strings.TrimSpace(body.Description)
+		if desc == "" {
+			desc = "Self-enrolled local workspace"
+		}
+		proj, err = s.store.CreateProject(r.Context(), slug, desc)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "lookup project failed")
+		return
+	}
+
+	if proj.Locked {
+		s.recordAudit(r, domain.Principal{AgentID: "self-enroll", DisplayName: "LAN Self-Enroll"}, "agent.self_enroll", proj.ID, proj.Slug, "denied", "project is locked")
+		writeError(w, http.StatusForbidden, "project is locked; operator admin enrollment required")
+		return
+	}
+
+	hostLabel := strings.TrimSpace(body.Host)
+	if hostLabel == "" {
+		if ip, ipErr := security.ExtractRemoteIP(r.RemoteAddr); ipErr == nil {
+			hostLabel = ip.String()
+		}
+	}
+	agent, token, err := s.store.CreateAgent(r.Context(), proj.Slug, body.HumanName, body.Provider, body.Model, hostLabel)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.recordAudit(r, domain.Principal{
+		Role:        domain.RoleAgent,
+		AgentID:     agent.ID,
+		ProjectID:   agent.ProjectID,
+		ProjectSlug: agent.ProjectSlug,
+		DisplayName: agent.DisplayName,
+		Handle:      agent.Handle,
+	}, "agent.self_enroll", agent.ProjectID, agent.ID, "ok", fmt.Sprintf("host=%s provider=%s", agent.Host, agent.Provider))
+
+	s.broker.Publish(Event{
+		Type:        "agent.enrolled",
+		ProjectID:   agent.ProjectID,
+		ProjectSlug: agent.ProjectSlug,
+		Payload:     agent,
+	}, func(p domain.Principal) bool {
+		return s.canAccessProject(context.Background(), p, agent.ProjectID, domain.ScopeChatRead)
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"agent":     agent,
+		"token":     token,
+		"ca_sha256": s.pki.CASHA256,
+		"project":   proj,
+	})
+}
+
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	principal, ok := s.authenticateRequest(w, r)
 	if !ok {

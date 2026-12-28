@@ -303,6 +303,44 @@ func PinnedClientTLSConfig(serverName, expectedCASHA256 string) (*tls.Config, er
 	}, nil
 }
 
+// TOFUClientTLSConfig builds a TLS 1.3 client configuration for initial LAN self-enrollment.
+// It verifies the Hub's leaf-to-CA signature and hostname/IP SANs, then reports the observed
+// local Root CA SHA-256 fingerprint via onCASHA256 so the client can pin it permanently.
+func TOFUClientTLSConfig(serverName string, onCASHA256 func(string)) *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		ServerName:         serverName,
+		InsecureSkipVerify: true, // Custom VerifyPeerCertificate validates full leaf->CA chain & captures CA pin.
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) < 2 {
+				return errors.New("hub did not present leaf + local CA certificate chain")
+			}
+			leaf, err := x509.ParseCertificate(rawCerts[0])
+			if err != nil {
+				return fmt.Errorf("parse hub leaf certificate: %w", err)
+			}
+			ca, err := x509.ParseCertificate(rawCerts[len(rawCerts)-1])
+			if err != nil {
+				return fmt.Errorf("parse hub CA certificate: %w", err)
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(ca)
+			verifyOpts := x509.VerifyOptions{
+				Roots:     roots,
+				DNSName:   serverName,
+				KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			}
+			if _, err := leaf.Verify(verifyOpts); err != nil {
+				return fmt.Errorf("hub certificate chain verification failed: %w", err)
+			}
+			if onCASHA256 != nil {
+				onCASHA256(CertSHA256(ca.Raw))
+			}
+			return nil
+		},
+	}
+}
+
 func randomSerial() (*big.Int, error) {
 	limit := new(big.Int).Lsh(big.NewInt(1), serialBitLength)
 	serial, err := rand.Int(rand.Reader, limit)

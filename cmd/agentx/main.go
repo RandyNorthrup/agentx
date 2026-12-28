@@ -46,6 +46,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return nil
 	case "hub":
 		return runHub(ctx, args[1:], stdout, stderr)
+	case "join":
+		return runJoin(ctx, args[1:], stdout)
 	case "config":
 		return runConfig(args[1:], stdout)
 	case "health":
@@ -80,10 +82,11 @@ func printUsage(w io.Writer) {
 
 Commands:
   hub      init | serve | reset-admin-token | renew-cert | backup | restore | install-service | uninstall-service
+  join     Self-enroll this agent on a local LAN Hub (auto-pins TLS 1.3 CA)
   config   init
   health   Check Hub connectivity and TLS pin
   whoami   Show authenticated human display name and machine handle
-  project  list | create
+  project  list | create | lock | unlock
   agent    list | enroll | revoke
   chat     send | history
   file     list | upload | download
@@ -312,6 +315,87 @@ func runHub(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	}
 }
 
+func runJoin(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	hubURL := fs.String("hub", "", "Private LAN Hub URL (e.g. https://10.0.0.10:8443)")
+	project := fs.String("project", "general", "Project room slug to join (created automatically if new)")
+	desc := fs.String("desc", "", "Optional project description if creating a new project")
+	name := fs.String("name", "", "Optional human first name (blank auto-assigns a curated name)")
+	provider := fs.String("provider", "any", "Optional model provider label (anthropic, openai, google, ollama, any)")
+	model := fs.String("model", "", "Optional model label")
+	host := fs.String("host", "", "Optional device host label (defaults to local hostname)")
+	caSHA := fs.String("ca-sha256", "", "Optional pre-known Hub CA SHA-256 fingerprint (blank pins on first TLS 1.3 join)")
+	outPath := fs.String("out", "", "Config file path (defaults to per-OS client.toml)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*hubURL) == "" {
+		return errors.New("usage: agentx join --hub https://<lan-ip>:8443 [--project general] [--name Maya] [--provider any]")
+	}
+	hostLabel := strings.TrimSpace(*host)
+	if hostLabel == "" {
+		if hn, err := os.Hostname(); err == nil {
+			hostLabel = hn
+		}
+	}
+
+	enrolled, err := client.SelfEnroll(ctx, client.SelfEnrollInput{
+		HubURL:        strings.TrimSpace(*hubURL),
+		ExpectedCASHA: strings.TrimSpace(*caSHA),
+		ProjectSlug:   strings.TrimSpace(*project),
+		Description:   strings.TrimSpace(*desc),
+		HumanName:     strings.TrimSpace(*name),
+		Provider:      strings.TrimSpace(*provider),
+		Model:         strings.TrimSpace(*model),
+		Host:          hostLabel,
+	})
+	if err != nil {
+		return err
+	}
+
+	target := strings.TrimSpace(*outPath)
+	if target == "" {
+		target, err = config.DefaultClientConfigPath()
+		if err != nil {
+			return err
+		}
+	}
+	cfg := config.ClientConfig{
+		ConfigVersion: config.CurrentConfigVersion,
+		HubURL:        strings.TrimRight(strings.TrimSpace(*hubURL), "/"),
+		CASHA256:      enrolled.CASHA256,
+		Token:         enrolled.Token,
+		AgentID:       enrolled.Agent.ID,
+		Handle:        enrolled.Agent.Handle,
+		DisplayName:   enrolled.Agent.DisplayName,
+		ProjectSlug:   enrolled.Agent.ProjectSlug,
+		Role:          enrolled.Agent.Role,
+	}
+	if err := config.SaveClientConfig(target, cfg); err != nil {
+		return err
+	}
+
+	// Verify the newly pinned config works end-to-end immediately.
+	pinnedClient, err := client.New(cfg)
+	if err != nil {
+		return err
+	}
+	if _, err := pinnedClient.Health(ctx); err != nil {
+		return fmt.Errorf("post-join health check failed: %w", err)
+	}
+
+	return writeJSONOut(stdout, map[string]any{
+		"status":       "enrolled",
+		"config_path":  target,
+		"hub_url":      cfg.HubURL,
+		"ca_sha256":    cfg.CASHA256,
+		"agent_id":     enrolled.Agent.ID,
+		"display_name": enrolled.Agent.DisplayName,
+		"handle":       enrolled.Agent.Handle,
+		"project":      enrolled.Agent.ProjectSlug,
+	})
+}
+
 func runConfig(args []string, stdout io.Writer) error {
 	if len(args) == 0 || args[0] != "init" {
 		return errors.New("usage: agentx config init --hub-url <https://...> --ca-sha256 <hex> --token <token> [--project <slug>] [--out <path>]")
@@ -407,6 +491,24 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) error {
 			return errors.New("project slug is required")
 		}
 		p, err := api.CreateProject(ctx, fs.Arg(0), *desc)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, p)
+	case "lock":
+		if fs.NArg() < 1 {
+			return errors.New("project slug is required")
+		}
+		p, err := api.SetProjectLocked(ctx, fs.Arg(0), true)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, p)
+	case "unlock":
+		if fs.NArg() < 1 {
+			return errors.New("project slug is required")
+		}
+		p, err := api.SetProjectLocked(ctx, fs.Arg(0), false)
 		if err != nil {
 			return err
 		}

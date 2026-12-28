@@ -10,7 +10,7 @@ import (
 )
 
 // Version is the semantic version of AgentX, overridable via linker flags.
-var Version = "0.1.0"
+var Version = "0.1.1"
 
 // Protocol and resource limits (named constants — no unexplained literals).
 const (
@@ -85,6 +85,7 @@ type Project struct {
 	ID          string    `json:"id"`
 	Slug        string    `json:"slug"`
 	Description string    `json:"description"`
+	Locked      bool      `json:"locked"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 

@@ -185,6 +185,28 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			return fmt.Errorf("commit migration v1: %w", err)
 		}
 	}
+
+	var appliedV2 int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = 2`).Scan(&appliedV2); err != nil {
+		return fmt.Errorf("check migration v2: %w", err)
+	}
+	if appliedV2 == 0 {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin migration v2: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE projects ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("apply migration v2: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, applied_at) VALUES (2, ?)`, formatTime(time.Now().UTC())); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("record migration v2: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration v2: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -239,23 +261,42 @@ func (s *Store) CreateProject(ctx context.Context, slug, description string) (do
 // GetProjectBySlug returns a project by its unique slug.
 func (s *Store) GetProjectBySlug(ctx context.Context, slug string) (domain.Project, error) {
 	var p domain.Project
+	var lockedInt int
 	var createdStr string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, slug, description, created_at FROM projects WHERE slug = ?`, slug).
-		Scan(&p.ID, &p.Slug, &p.Description, &createdStr)
+		`SELECT id, slug, description, locked, created_at FROM projects WHERE slug = ?`, slug).
+		Scan(&p.ID, &p.Slug, &p.Description, &lockedInt, &createdStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Project{}, ErrNotFound
 	}
 	if err != nil {
 		return domain.Project{}, err
 	}
+	p.Locked = lockedInt == 1
 	p.CreatedAt = parseTime(createdStr)
 	return p, nil
 }
 
+// SetProjectLocked updates whether LAN self-enrollment is restricted to admin-only on a project.
+func (s *Store) SetProjectLocked(ctx context.Context, slug string, locked bool) (domain.Project, error) {
+	lockedInt := 0
+	if locked {
+		lockedInt = 1
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET locked = ? WHERE slug = ?`, lockedInt, slug)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return domain.Project{}, ErrNotFound
+	}
+	return s.GetProjectBySlug(ctx, slug)
+}
+
 // ListProjects returns all projects ordered by slug.
 func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, slug, description, created_at FROM projects ORDER BY slug ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, slug, description, locked, created_at FROM projects ORDER BY slug ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -263,10 +304,12 @@ func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
 	out := make([]domain.Project, 0)
 	for rows.Next() {
 		var p domain.Project
+		var lockedInt int
 		var createdStr string
-		if err := rows.Scan(&p.ID, &p.Slug, &p.Description, &createdStr); err != nil {
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Description, &lockedInt, &createdStr); err != nil {
 			return nil, err
 		}
+		p.Locked = lockedInt == 1
 		p.CreatedAt = parseTime(createdStr)
 		out = append(out, p)
 	}

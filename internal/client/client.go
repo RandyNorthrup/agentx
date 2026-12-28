@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -163,6 +164,110 @@ func (c *Client) CreateProject(ctx context.Context, slug, description string) (d
 		"description": description,
 	}, &out)
 	return out.Project, err
+}
+
+// SetProjectLocked toggles whether a project rejects LAN self-enrollment (admin only).
+func (c *Client) SetProjectLocked(ctx context.Context, slug string, locked bool) (domain.Project, error) {
+	var out struct {
+		Project domain.Project `json:"project"`
+	}
+	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/projects/"+url.PathEscape(slug)+"/lock", map[string]bool{
+		"locked": locked,
+	}, &out)
+	return out.Project, err
+}
+
+// SelfEnrollInput defines parameters for zero-friction private-LAN self-enrollment.
+type SelfEnrollInput struct {
+	HubURL        string
+	ExpectedCASHA string
+	ProjectSlug   string
+	Description   string
+	HumanName     string
+	Provider      string
+	Model         string
+	Host          string
+}
+
+// SelfEnroll joins a private-LAN AgentX Hub directly without pre-shared credentials,
+// verifying the Hub's TLS 1.3 certificate chain and pinning the observed local Root CA SHA-256.
+func SelfEnroll(ctx context.Context, in SelfEnrollInput) (EnrollResult, error) {
+	parsed, err := url.Parse(strings.TrimSpace(in.HubURL))
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return EnrollResult{}, fmt.Errorf("hub URL must be a valid https:// URL, got %q", in.HubURL)
+	}
+	if err := security.ValidatePrivateTargetHost(parsed.Hostname()); err != nil {
+		return EnrollResult{}, fmt.Errorf("hub URL rejected by no-public-internet policy: %w", err)
+	}
+
+	var observedCASHA string
+	var tlsCfg *tls.Config
+	if strings.TrimSpace(in.ExpectedCASHA) != "" {
+		tlsCfg, err = security.PinnedClientTLSConfig(parsed.Hostname(), in.ExpectedCASHA)
+		if err != nil {
+			return EnrollResult{}, err
+		}
+		observedCASHA = strings.ToLower(strings.TrimSpace(in.ExpectedCASHA))
+	} else {
+		tlsCfg = security.TOFUClientTLSConfig(parsed.Hostname(), func(sha string) {
+			observedCASHA = sha
+		})
+	}
+
+	httpClient := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: tlsCfg},
+		Timeout:   defaultHTTPTimeout,
+	}
+	bodyBytes, err := json.Marshal(map[string]string{
+		"project":     strings.TrimSpace(in.ProjectSlug),
+		"description": strings.TrimSpace(in.Description),
+		"human_name":  strings.TrimSpace(in.HumanName),
+		"provider":    strings.TrimSpace(in.Provider),
+		"model":       strings.TrimSpace(in.Model),
+		"host":        strings.TrimSpace(in.Host),
+	})
+	if err != nil {
+		return EnrollResult{}, err
+	}
+
+	endpoint := strings.TrimRight(strings.TrimSpace(in.HubURL), "/") + "/api/v1/enroll"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return EnrollResult{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return EnrollResult{}, fmt.Errorf("self-enroll against %s: %w", endpoint, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return EnrollResult{}, err
+	}
+	if resp.StatusCode >= 400 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(data, &errBody)
+		msg := errBody.Error
+		if msg == "" {
+			msg = strings.TrimSpace(string(data))
+		}
+		return EnrollResult{}, &APIError{StatusCode: resp.StatusCode, Message: msg}
+	}
+
+	var out EnrollResult
+	if err := json.Unmarshal(data, &out); err != nil {
+		return EnrollResult{}, fmt.Errorf("decode self-enroll response: %w", err)
+	}
+	if observedCASHA == "" || !strings.EqualFold(observedCASHA, out.CASHA256) {
+		return EnrollResult{}, errors.New("hub CA fingerprint mismatch between TLS handshake and enroll payload")
+	}
+	out.CASHA256 = observedCASHA
+	return out, nil
 }
 
 // EnrollResult holds a newly enrolled agent and its one-time token.
